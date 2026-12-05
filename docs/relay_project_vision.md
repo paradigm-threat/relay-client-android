@@ -208,17 +208,20 @@ No vulnerabilities inherited from React or browser library chains.
 
 ---
 
-# SECTION 8 — AI Integration and Future Vision
+# SECTION 8 — SI integration and future vision
+
+Relay product language uses **SI** (system intelligence), not “AI,” in user-facing surfaces.
 
 Relay will enable:
 
-- AI-queryable repos
-- Distributed LLM clusters via idle Relay peers
+- **SI-queryable repos** — ask the tree; get durable answers
+- **Mainstream SI routine / response caching** — when backends answer a **common** question, cache it in-repo and/or node DB so the next ask is an **immediate HIT** (Fastly-like edge pattern; OS asks key on **routine template + variable slots**). Canonical clevos doc: sibling `relay-os/docs/SI_ROUTINE_CACHE.md`
+- Distributed SI backends via fleet peers and built-in providers (no end-user key wrangling for defaults)
 - Autonomous fraud detection
 - Repository health monitoring
-- AI-assisted rule generation and developer onboarding
+- SI-assisted rule generation and developer onboarding
 
-Relay becomes the **AI-native web**.
+Relay becomes the **SI-native web**: intelligence is a first-class, cacheable network capability—not a bolt-on chatbot.
 
 ---
 
@@ -378,7 +381,7 @@ Relay’s editing environment *is* a CMS:
 - Anonymous contributions
 - Voting/review workflows
 - Zero-downtime publishing
-- AI integration
+- SI integration + routine/response caching
 
 ### CMS Market Growth
 
@@ -438,7 +441,7 @@ Relay represents a fundamentally different kind of internet:
 - Decentralized instead of centralized
 - Transparent instead of obfuscated
 - Client-resilient instead of server-fragile
-- AI-native instead of AI-retrofitted
+- SI-native (with mainstream ask caching) instead of intelligence retrofitted
 - TSX-driven instead of HTML-limited
 
 Relay is the future of Web 3.0 — and the groundwork for the next billion-user platform.
