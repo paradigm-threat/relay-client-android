@@ -48,14 +48,16 @@ class MainActivity : AppCompatActivity() {
         flashbackShell?.onConfigurationChanged()
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onStart() {
+        super.onStart()
+        // Use start/stop (not resume/pause): Fire TV system overlays pause the Activity
+        // while it stays visible, which was muting lobby OST permanently after race.
         flashbackShell?.onHostResume()
     }
 
-    override fun onPause() {
+    override fun onStop() {
         flashbackShell?.onHostPause()
-        super.onPause()
+        super.onStop()
     }
 
     @Deprecated("Deprecated in Java")

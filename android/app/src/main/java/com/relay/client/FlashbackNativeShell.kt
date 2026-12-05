@@ -1,6 +1,7 @@
 package com.relay.client
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.text.TextUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -18,6 +20,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -26,7 +29,11 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -81,6 +88,8 @@ class FlashbackNativeShell(
     private var lastPlaybackError: String? = null
     private val theatreBackdrop: View
     private var lobbyAudio: FlashbackLobbyAudio? = null
+    /** Tracks Activity resume so lobby OST is not stuck muted if created after onResume. */
+    private var hostResumed: Boolean = false
     private var nowShowingMarquee: NowShowingMarquee? = null
 
     private var chatListener: FlashbackChatSession.Listener? = null
@@ -294,20 +303,53 @@ class FlashbackNativeShell(
 
     private fun ensureLobbyAudio() {
         if (lobbyAudio != null) return
-        lobbyAudio = FlashbackLobbyAudio(context.applicationContext, origin).also { it.start() }
+        lobbyAudio = FlashbackLobbyAudio(
+            context.applicationContext,
+            origin,
+            onKeepAwakeChanged = { syncKeepAwake() },
+        ).also { audio ->
+            // Sync to real host visibility before the playlist fetch callback runs apply().
+            audio.onForeground(hostResumed)
+            audio.start()
+        }
         syncLobbyTheater()
+        syncKeepAwake()
     }
 
     fun onHostResume() {
+        hostResumed = true
+        // Library fetch may create lobby audio after the first onResume — start it here too.
+        ensureLobbyAudio()
         lobbyAudio?.onForeground(true)
+        syncKeepAwake()
     }
 
     fun onHostPause() {
+        hostResumed = false
         lobbyAudio?.onForeground(false)
+        syncKeepAwake()
     }
 
     private fun syncLobbyTheater() {
         lobbyAudio?.setTheater(inTheater)
+        syncKeepAwake()
+    }
+
+    /**
+     * Hold the display awake while lobby music is playing or theater is open.
+     * Clears when music is off and no movie is playing so the TV can sleep.
+     */
+    private fun syncKeepAwake() {
+        val music = lobbyAudio?.isKeepingAwake() == true
+        val movie = inTheater
+        val hold = music || movie
+        keepScreenOn = hold
+        val win = (context as? Activity)?.window ?: return
+        if (hold) {
+            win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     fun onConfigurationChanged() {
@@ -621,12 +663,12 @@ class FlashbackNativeShell(
         val dm = resources.displayMetrics
         val screenH = dm.heightPixels
         val screenW = dm.widthPixels
-        // Leave room for section title + one title line; posters dominate the first viewport.
+        // No under-poster titles — leave only header/section chrome; posters fill the strip.
         val posterH =
             if (wideLayout) {
-                (screenH * 0.72f).toInt().coerceIn(dp(280), screenH - dp(120))
+                (screenH * 0.82f).toInt().coerceIn(dp(300), screenH - dp(72))
             } else {
-                (screenH * 0.48f).toInt().coerceIn(dp(200), screenH - dp(160))
+                (screenH * 0.58f).toInt().coerceIn(dp(220), screenH - dp(120))
             }
         var posterW = (posterH * 2f / 3f).toInt()
         val maxW = (screenW * if (wideLayout) 0.42f else 0.55f).toInt()
@@ -638,33 +680,25 @@ class FlashbackNativeShell(
 
     private fun nowShowingCard(p: FlashbackProject): View {
         val (cardW, posterH) = nowShowingPosterSize()
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        // Fixed poster-only height so DPAD focus never jumps between 1- vs 2-line labels.
+        return FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(cardW, posterH).apply {
                 marginEnd = dp(16)
             }
             setPadding(dp(2), dp(2), dp(2), dp(2))
             setOnClickListener { showTitle(p) }
             FlashbackFocus.decorate(this, FlashbackFocus.Style.ROW, p.title)
             val poster = ImageView(context).apply {
-                layoutParams = LinearLayout.LayoutParams(cardW, posterH)
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(Color.parseColor("#2a1018"))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             addView(poster)
             loadPoster(poster, p.posterUrl(origin))
-            addView(
-                TextView(context).apply {
-                    text = p.title
-                    setTextColor(gold)
-                    textSize = if (wideLayout) 16f else 14f
-                    typeface = Typeface.SERIF
-                    maxLines = 2
-                    setPadding(0, dp(8), 0, 0)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },
-            )
         }
     }
 
@@ -688,31 +722,22 @@ class FlashbackNativeShell(
         }
         col.addView(
             ImageView(context).apply {
-                setImageResource(com.relay.client.R.drawable.fb_logo_header)
+                setImageResource(com.relay.client.R.drawable.fb_logo_mark)
                 adjustViewBounds = true
-                scaleType = ImageView.ScaleType.FIT_START
-                // Wide wordmark (film frames + name + tagline); keep rail slim.
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 layoutParams = LinearLayout.LayoutParams(
-                    dp(168),
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(132),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply { bottomMargin = dp(8) }
                 contentDescription = "Flashback Repository"
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             },
         )
-        col.addView(
-            TextView(context).apply {
-                text = "Menu"
-                setTextColor(creamMuted)
-                textSize = 12f
-                setPadding(0, 0, 0, dp(6))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
-            },
-        )
         for (item in FlashbackSiteContent.drawerItems(context)) {
+            if (item.id == "lobby-music") {
+                col.addView(lobbyMusicControls())
+                continue
+            }
             col.addView(
                 TextView(context).apply {
                     text = item.title
@@ -726,7 +751,6 @@ class FlashbackNativeShell(
                     setOnClickListener { onDrawerItem(item) }
                     FlashbackFocus.decorate(this, FlashbackFocus.Style.ROW, item.title)
                     if (item.id == "theme") tag = "fb_drawer_theme"
-                    if (item.id == "lobby-music") tag = "fb_drawer_lobby_music"
                 },
             )
         }
@@ -750,8 +774,238 @@ class FlashbackNativeShell(
             is FlashbackSiteContent.NavAction.Chat -> showChat(null)
             is FlashbackSiteContent.NavAction.CheckUpdates -> maybeCheckForUpdates(silent = false)
             is FlashbackSiteContent.NavAction.CycleTheaterTheme -> cycleTheaterTheme()
-            is FlashbackSiteContent.NavAction.ToggleLobbyMusic -> toggleLobbyMusic()
+            is FlashbackSiteContent.NavAction.LobbyMusic -> Unit
         }
+    }
+
+    /** Playlist dropdown and volume slider. Stays in the drawer; does not cycle modes. */
+    private fun lobbyMusicControls(): LinearLayout {
+        ensureLobbyAudio()
+        val modes = FlashbackLobbyPrefs.PLAYLISTS
+        val labels = modes.map { FlashbackLobbyPrefs.playlistLabel(it) }
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "fb_drawer_lobby_music"
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            addView(
+                TextView(context).apply {
+                    text = "Music"
+                    setTextColor(creamMuted)
+                    textSize = 12f
+                },
+            )
+            val todayLine = TextView(context).apply {
+                tag = "fb_lobby_today"
+                setTextColor(creamMuted)
+                textSize = 12f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(4), 0, 0)
+            }
+            val nowPlaying = TextView(context).apply {
+                tag = "fb_somafm_now"
+                setTextColor(creamMuted)
+                textSize = 12f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            }
+            fun syncCaption(mode: String) {
+                val selected = FlashbackLobbyPrefs.normalize(mode)
+                val resolved = FlashbackLobbyPrefs.resolve(selected)
+                if (selected == FlashbackLobbyPrefs.MODE_DEFAULT && resolved != null) {
+                    todayLine.visibility = View.VISIBLE
+                    todayLine.text = "Today: ${resolved.label}"
+                } else {
+                    todayLine.visibility = View.GONE
+                    todayLine.text = ""
+                }
+                val radioId = resolved?.takeIf { it.kind == FlashbackLobbyPrefs.Kind.RADIO }?.id
+                if (radioId != null) {
+                    nowPlaying.visibility = View.VISIBLE
+                    refreshSomaNowPlaying(nowPlaying, radioId)
+                } else {
+                    nowPlaying.tag = null
+                    nowPlaying.visibility = View.GONE
+                    nowPlaying.text = ""
+                }
+            }
+            addView(
+                creamSpinner(
+                    labels = labels.toMutableList(),
+                    widthDp = 220,
+                    description = "Lobby playlist",
+                ).apply {
+                    val current = modes.indexOf(FlashbackLobbyPrefs.mode(context)).let {
+                        if (it < 0) 0 else it
+                    }
+                    setSelection(current, false)
+                    onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                        override fun onItemSelected(
+                            parent: AdapterView<*>?,
+                            view: View?,
+                            position: Int,
+                            id: Long,
+                        ) {
+                            (view as? TextView)?.setTextColor(cream)
+                            val next = modes.getOrElse(position) { FlashbackLobbyPrefs.MODE_OFF }
+                            syncCaption(next)
+                            if (next == FlashbackLobbyPrefs.mode(context)) return
+                            ensureLobbyAudio()
+                            lobbyAudio?.setMode(next)
+                        }
+
+                        override fun onNothingSelected(parent: AdapterView<*>?) {}
+                    }
+                },
+            )
+            addView(todayLine)
+            addView(nowPlaying)
+            syncCaption(FlashbackLobbyPrefs.mode(context))
+            val poll = object : Runnable {
+                override fun run() {
+                    if (!isAttachedToWindow) return
+                    val mode = FlashbackLobbyPrefs.mode(context)
+                    syncCaption(mode)
+                    if (mode == FlashbackLobbyPrefs.MODE_DEFAULT) {
+                        lobbyAudio?.refresh()
+                    }
+                    postDelayed(this, 45_000)
+                }
+            }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    post(poll)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    removeCallbacks(poll)
+                }
+            })
+            addView(
+                TextView(context).apply {
+                    text = "Volume"
+                    setTextColor(creamMuted)
+                    textSize = 12f
+                    setPadding(0, dp(6), 0, 0)
+                },
+            )
+            addView(
+                SeekBar(context).apply {
+                    max = 100
+                    progress = (FlashbackLobbyPrefs.volume(context) * 100f).toInt()
+                        .coerceIn(0, 100)
+                    contentDescription = "Lobby volume"
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp(220),
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                    FlashbackFocus.decorate(this, FlashbackFocus.Style.ROW, "Lobby volume")
+                    // DPAD left/right adjust volume on TV (SeekBar ignores those by default).
+                    setOnKeyListener { _, keyCode, event ->
+                        if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                        val step = 5
+                        when (keyCode) {
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MINUS -> {
+                                progress = (progress - step).coerceAtLeast(0)
+                                ensureLobbyAudio()
+                                lobbyAudio?.setVolume(progress / 100f)
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PLUS -> {
+                                progress = (progress + step).coerceAtMost(max)
+                                ensureLobbyAudio()
+                                lobbyAudio?.setVolume(progress / 100f)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(
+                            seekBar: SeekBar?,
+                            progress: Int,
+                            fromUser: Boolean,
+                        ) {
+                            if (!fromUser) return
+                            ensureLobbyAudio()
+                            lobbyAudio?.setVolume(progress / 100f)
+                        }
+
+                        override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                        override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                    })
+                },
+            )
+        }
+    }
+
+    private fun creamSpinner(
+        labels: MutableList<String>,
+        widthDp: Int,
+        description: String,
+    ): Spinner {
+        return Spinner(context).apply {
+            adapter = object : ArrayAdapter<String>(
+                context,
+                android.R.layout.simple_spinner_item,
+                labels,
+            ) {
+                private fun styleRow(view: View?, dropdown: Boolean): View {
+                    val tv = (view as? TextView) ?: TextView(context).apply {
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                    }
+                    tv.textSize = if (dropdown) 16f else 15f
+                    tv.setTextColor(cream)
+                    tv.setBackgroundColor(if (dropdown) drawerBg else Color.TRANSPARENT)
+                    tv.maxLines = 1
+                    tv.ellipsize = TextUtils.TruncateAt.END
+                    return tv
+                }
+
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val tv = styleRow(convertView, dropdown = false) as TextView
+                    tv.text = getItem(position)
+                    return tv
+                }
+
+                override fun getDropDownView(
+                    position: Int,
+                    convertView: View?,
+                    parent: ViewGroup,
+                ): View {
+                    val tv = styleRow(convertView, dropdown = true) as TextView
+                    tv.text = getItem(position)
+                    return tv
+                }
+            }
+            setPopupBackgroundDrawable(android.graphics.drawable.ColorDrawable(drawerBg))
+            contentDescription = description
+            layoutParams = LinearLayout.LayoutParams(
+                dp(widthDp),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            FlashbackFocus.decorate(this, FlashbackFocus.Style.ROW, description)
+        }
+    }
+
+    private fun refreshSomaNowPlaying(label: TextView, stationId: String) {
+        val id = FlashbackLobbyPrefs.normalizeStation(stationId)
+        label.tag = id
+        Thread {
+            val line = SomaFm.fetchNowPlaying(id)
+            main.post {
+                if (!label.isAttachedToWindow) return@post
+                if (label.tag != id) return@post
+                if (!line.isNullOrBlank()) label.text = line
+            }
+        }.start()
     }
 
     private fun cycleTheaterTheme() {
@@ -763,32 +1017,6 @@ class FlashbackNativeShell(
             "Theater theme: ${FlashbackTheaterPrefs.label(next)}",
             Toast.LENGTH_SHORT,
         ).show()
-    }
-
-    private fun toggleLobbyMusic() {
-        ensureLobbyAudio()
-        val next = FlashbackLobbyPrefs.toggle(context)
-        lobbyAudio?.setEnabled(next)
-        refreshDrawerLobbyMusicLabel()
-        Toast.makeText(
-            context,
-            FlashbackLobbyPrefs.label(next),
-            Toast.LENGTH_SHORT,
-        ).show()
-    }
-
-    private fun refreshDrawerLobbyMusicLabel() {
-        val label = FlashbackLobbyPrefs.label(FlashbackLobbyPrefs.isEnabled(context))
-        fun scan(root: View?) {
-            if (root == null) return
-            if (root.tag == "fb_drawer_lobby_music" && root is TextView) {
-                root.text = label
-            }
-            if (root is ViewGroup) {
-                for (i in 0 until root.childCount) scan(root.getChildAt(i))
-            }
-        }
-        scan(drawerPanel)
     }
 
     private fun refreshDrawerThemeLabel() {
@@ -850,7 +1078,8 @@ class FlashbackNativeShell(
     }
 
     private fun attachFloatingMenu(host: FrameLayout) {
-        if (!navChromeEnabled) return
+        // Widescreen already has the docked sidebar. A second Menu chip sits on Now Showing.
+        if (!navChromeEnabled || wideLayout) return
         host.addView(
             menuNavChip(),
             FrameLayout.LayoutParams(
@@ -872,8 +1101,9 @@ class FlashbackNativeShell(
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            // Clear the floating menu chip on the start edge.
-            setPadding(dp(52), dp(10), dp(12), dp(14))
+            // Phones keep a floating menu chip on the start edge.
+            val startPad = if (wideLayout) dp(12) else dp(52)
+            setPadding(startPad, dp(10), dp(12), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1660,11 +1890,19 @@ class FlashbackNativeShell(
                 ).apply { marginStart = dp(8) }
                 id = View.generateViewId()
             }
-        val hasSubs = try {
+        // Sidecar list and/or muxed Matroska text tracks (masters often ship ASS/SRT in-MKV).
+        val hasSidecarSubs = try {
             org.json.JSONArray(p.subtitlesJson).length() > 0
         } catch (_: Exception) {
             false
         }
+        val streamLooksMkv = listOf(
+            p.media,
+            p.streamHttps,
+            p.streamHttpsWeb,
+            p.streamHttpsMobile,
+        ).any { FlashbackSubtitles.looksLikeMatroska(it) }
+        val hasSubs = hasSidecarSubs || streamLooksMkv
         val ccChip = if (hasSubs) {
             endChip("CC", "Subtitles") {
                 player.showController()
@@ -1691,10 +1929,14 @@ class FlashbackNativeShell(
             }
         }
         topEnd.addView(externalChip)
+        val saveChip = endChip("Save offline", "Save offline") {
+            player.promptSaveOffline()
+        }
+        topEnd.addView(saveChip)
         chromeViews.add(topEnd)
         root.addView(topEnd)
 
-        // D-pad: Back ← → player ← → CC / Browser / External
+        // D-pad: Back ← → player ← → CC / Browser / External / Save offline
         back.nextFocusRightId = player.id
         player.nextFocusLeftId = back.id
         player.nextFocusUpId = back.id
@@ -1708,15 +1950,13 @@ class FlashbackNativeShell(
             externalChip.nextFocusLeftId = browserChip.id
             player.nextFocusRightId = browserChip.id
         }
+        externalChip.nextFocusRightId = saveChip.id
+        saveChip.nextFocusLeftId = externalChip.id
 
         // Save offline rides the same show/hide cycle as Back / CC / Browser / External.
-        var saveChromeEnabled = false
         player.onControllerVisibilityChanged = { visible ->
             val v = if (visible) View.VISIBLE else View.GONE
             for (chip in chromeViews) chip.visibility = v
-            if (saveChromeEnabled) {
-                player.setSaveChromeVisible(visible)
-            }
         }
 
         contentHost.addView(root)
@@ -1727,8 +1967,6 @@ class FlashbackNativeShell(
             val cid = opt.cid.trim()
             if (cid.isEmpty()) {
                 player.bindSrc(opt.url, autoPlay = true, subtitlesJson = p.subtitlesJson)
-                saveChromeEnabled = true
-                player.setSaveChromeVisible(chromeViews.any { it.visibility == View.VISIBLE })
                 player.requestPlayerFocus()
                 return@post
             }
@@ -1768,8 +2006,6 @@ class FlashbackNativeShell(
                         if (ipfsStatus.parent != null) ipfsStatus.visibility = View.GONE
                     }, 8_000)
                     player.bindSrc(local, autoPlay = true, subtitlesJson = p.subtitlesJson)
-                    saveChromeEnabled = true
-                    player.setSaveChromeVisible(chromeViews.any { it.visibility == View.VISIBLE })
                     player.requestPlayerFocus()
                     // Refresh peer count while watching.
                     main.postDelayed({ IpfsSession.refreshPeersAsync() }, 5_000)

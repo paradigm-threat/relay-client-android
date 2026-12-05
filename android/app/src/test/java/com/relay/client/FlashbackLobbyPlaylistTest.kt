@@ -14,7 +14,7 @@ class FlashbackLobbyPlaylistTest {
           "state": {
             "season": {
               "source": "calendar",
-              "christmas": { "start": "11-15", "end": "01-02" }
+              "winter": { "start": "10-15", "end": "01-02" }
             },
             "theater": { "source": "host" },
             "enabled": { "source": "host" }
@@ -23,9 +23,9 @@ class FlashbackLobbyPlaylistTest {
           "when": [
             { "if": "!enabled || theater", "do": "fadeOut", "ms": 800 },
             {
-              "if": "enabled && !theater && season == christmas",
+              "if": "enabled && !theater && season == winter",
               "do": "play",
-              "song": "christmas"
+              "song": "winter"
             },
             { "if": "enabled && !theater", "do": "play", "song": "publicDomain" }
           ],
@@ -38,13 +38,13 @@ class FlashbackLobbyPlaylistTest {
                 "https://example.com/b.mp3"
               ]
             },
-            "christmas": {
+            "winter": {
               "loop": true,
               "shuffle": true,
-              "tracks": ["https://example.com/xmas.mp3"]
+              "tracks": ["https://example.com/winter.mp3"]
             }
           },
-          "volume": 0.28,
+          "volume": 0.25,
           "fadeInMs": 1200,
           "fadeOutMs": 800
         }
@@ -58,39 +58,11 @@ class FlashbackLobbyPlaylistTest {
     }
 
     @Test
-    fun calendarSeason_wrapsNov15ToJan2() {
-        assertEquals(
-            "christmas",
-            FlashbackLobbyPlaylist.calendarSeason(ms(2026, 11, 15)),
-        )
-        assertEquals(
-            "christmas",
-            FlashbackLobbyPlaylist.calendarSeason(ms(2026, 12, 25)),
-        )
-        assertEquals(
-            "christmas",
-            FlashbackLobbyPlaylist.calendarSeason(ms(2027, 1, 2)),
-        )
-        assertEquals(
-            "default",
-            FlashbackLobbyPlaylist.calendarSeason(ms(2026, 11, 14)),
-        )
-        assertEquals(
-            "default",
-            FlashbackLobbyPlaylist.calendarSeason(ms(2027, 1, 3)),
-        )
-        assertEquals(
-            "default",
-            FlashbackLobbyPlaylist.calendarSeason(ms(2026, 10, 15)),
-        )
-    }
-
-    @Test
-    fun evaluate_fadeOutWhenDisabledOrTheater() {
+    fun evaluate_fadeOutWhenOffOrTheater() {
         val off = FlashbackLobbyPlaylist.evaluate(
             sample,
             FlashbackLobbyPlaylist.HostState(
-                enabled = false,
+                mode = FlashbackLobbyPrefs.MODE_OFF,
                 theater = false,
                 nowMs = ms(2026, 6, 1),
             ),
@@ -101,7 +73,7 @@ class FlashbackLobbyPlaylistTest {
         val theater = FlashbackLobbyPlaylist.evaluate(
             sample,
             FlashbackLobbyPlaylist.HostState(
-                enabled = true,
+                mode = FlashbackLobbyPrefs.MODE_DEFAULT,
                 theater = true,
                 nowMs = ms(2026, 6, 1),
             ),
@@ -110,37 +82,138 @@ class FlashbackLobbyPlaylistTest {
     }
 
     @Test
-    fun evaluate_publicDomainOutsideChristmas() {
+    fun evaluate_classicalIgnoresDecember() {
         val dec = FlashbackLobbyPlaylist.evaluate(
             sample,
             FlashbackLobbyPlaylist.HostState(
-                enabled = true,
-                theater = false,
-                nowMs = ms(2026, 10, 15),
-            ),
-        )
-        assertEquals("play", dec.action)
-        assertEquals("publicDomain", dec.song)
-        assertEquals("default", dec.season)
-        assertEquals(2, dec.tracks.size)
-        assertTrue(dec.shuffle)
-        assertEquals(0.28f, dec.volume, 0.001f)
-    }
-
-    @Test
-    fun evaluate_christmasInSeason() {
-        val dec = FlashbackLobbyPlaylist.evaluate(
-            sample,
-            FlashbackLobbyPlaylist.HostState(
-                enabled = true,
+                mode = FlashbackLobbyPrefs.MODE_ALL_YEAR,
                 theater = false,
                 nowMs = ms(2026, 12, 20),
             ),
         )
         assertEquals("play", dec.action)
-        assertEquals("christmas", dec.song)
-        assertEquals("christmas", dec.season)
+        assertEquals("publicDomain", dec.song)
+        assertEquals(2, dec.tracks.size)
+        assertTrue(dec.shuffle)
+        assertEquals(0.25f, dec.volume, 0.001f)
+    }
+
+    @Test
+    fun evaluate_allYearForcesPublicDomainInWinterWindow() {
+        val dec = FlashbackLobbyPlaylist.evaluate(
+            sample,
+            FlashbackLobbyPlaylist.HostState(
+                mode = FlashbackLobbyPrefs.MODE_ALL_YEAR,
+                theater = false,
+                nowMs = ms(2026, 12, 20),
+            ),
+        )
+        assertEquals("play", dec.action)
+        assertEquals("publicDomain", dec.song)
+    }
+
+    @Test
+    fun evaluate_winterForcesWinterMidYear() {
+        val dec = FlashbackLobbyPlaylist.evaluate(
+            sample,
+            FlashbackLobbyPlaylist.HostState(
+                mode = FlashbackLobbyPrefs.MODE_WINTER,
+                theater = false,
+                nowMs = ms(2026, 6, 15),
+            ),
+        )
+        assertEquals("play", dec.action)
+        assertEquals("winter", dec.song)
+    }
+
+    @Test
+    fun evaluate_legacyChristmasJsonStillWorks() {
+        val legacy = """
+            {
+              "state": { "season": { "christmas": { "start": "11-15", "end": "01-02" } } },
+              "when": [
+                { "if": "!enabled || theater", "do": "fadeOut", "ms": 800 },
+                {
+                  "if": "enabled && !theater && season == christmas",
+                  "do": "play",
+                  "song": "christmas"
+                },
+                { "if": "enabled && !theater", "do": "play", "song": "publicDomain" }
+              ],
+              "songs": {
+                "publicDomain": { "tracks": ["https://example.com/a.mp3"] },
+                "christmas": { "tracks": ["https://example.com/xmas.mp3"] }
+              }
+            }
+        """.trimIndent()
+        val dec = FlashbackLobbyPlaylist.evaluate(
+            legacy,
+            FlashbackLobbyPlaylist.HostState(
+                mode = FlashbackLobbyPrefs.MODE_WINTER,
+                theater = false,
+                nowMs = ms(2026, 6, 1),
+            ),
+        )
+        assertEquals("play", dec.action)
+        assertEquals("winter", dec.song)
         assertEquals(listOf("https://example.com/xmas.mp3"), dec.tracks)
+    }
+
+    @Test
+    fun defaultRoll_isStableAndSkipsChristmasOutsideNovThroughFeb() {
+        val juneDay = ms(2026, 6, 15)
+        val morning = Calendar.getInstance().apply {
+            timeInMillis = juneDay
+            set(Calendar.HOUR_OF_DAY, 1)
+        }.timeInMillis
+        val evening = Calendar.getInstance().apply {
+            timeInMillis = juneDay
+            set(Calendar.HOUR_OF_DAY, 22)
+        }.timeInMillis
+        assertEquals(
+            FlashbackLobbyPrefs.resolve(FlashbackLobbyPrefs.MODE_DEFAULT, morning),
+            FlashbackLobbyPrefs.resolve(FlashbackLobbyPrefs.MODE_DEFAULT, evening),
+        )
+        assertFalse(FlashbackLobbyPrefs.christmasWindow(ms(2026, 3, 1)))
+        assertFalse(FlashbackLobbyPrefs.christmasWindow(ms(2026, 10, 31)))
+        assertTrue(FlashbackLobbyPrefs.christmasWindow(ms(2026, 11, 1)))
+        assertTrue(FlashbackLobbyPrefs.christmasWindow(ms(2026, 2, 28)))
+        for (day in 1..30) {
+            val picked = FlashbackLobbyPrefs.resolve(
+                FlashbackLobbyPrefs.MODE_DEFAULT,
+                ms(2026, 6, day),
+            )!!
+            assertFalse(picked.christmas)
+            assertFalse(picked.id == FlashbackLobbyPrefs.MODE_WINTER)
+            assertFalse(picked.id == FlashbackLobbyPrefs.MODE_CHRISTMAS_LOUNGE)
+        }
+        val junePool = FlashbackLobbyPrefs.defaultPool(juneDay).map { it.id }
+        assertTrue(junePool.contains(FlashbackLobbyPrefs.MODE_GROOVE_SALAD))
+        assertTrue(junePool.contains(FlashbackLobbyPrefs.MODE_GROOVE_SALAD_2))
+        assertTrue(junePool.contains(FlashbackLobbyPrefs.MODE_GROOVE_SALAD_CLASSIC))
+        val december = (1..31).map { day ->
+            FlashbackLobbyPrefs.resolve(
+                FlashbackLobbyPrefs.MODE_DEFAULT,
+                ms(2026, 12, day),
+            )!!.id
+        }
+        assertTrue(
+            december.any {
+                it == FlashbackLobbyPrefs.MODE_WINTER ||
+                    it == FlashbackLobbyPrefs.MODE_CHRISTMAS_LOUNGE
+            },
+        )
+        assertEquals(
+            FlashbackLobbyPrefs.MODE_WINTER,
+            FlashbackLobbyPrefs.resolve(FlashbackLobbyPrefs.MODE_WINTER, juneDay)?.id,
+        )
+        assertEquals(
+            FlashbackLobbyPrefs.MODE_CHRISTMAS_LOUNGE,
+            FlashbackLobbyPrefs.resolve(
+                FlashbackLobbyPrefs.MODE_CHRISTMAS_LOUNGE,
+                juneDay,
+            )?.id,
+        )
     }
 
     @Test
@@ -159,7 +232,10 @@ class FlashbackLobbyPlaylistTest {
         """.trimIndent()
         val dec = FlashbackLobbyPlaylist.evaluate(
             json,
-            FlashbackLobbyPlaylist.HostState(enabled = true, theater = false),
+            FlashbackLobbyPlaylist.HostState(
+                mode = FlashbackLobbyPrefs.MODE_ALL_YEAR,
+                theater = false,
+            ),
         )
         assertEquals(listOf("https://ok.example/a.mp3"), dec.tracks)
     }
@@ -173,29 +249,5 @@ class FlashbackLobbyPlaylistTest {
         assertNotEquals(tracks, a)
         assertEquals(tracks.sorted(), a.sorted())
         assertFalse(a === tracks)
-    }
-
-    @Test
-    fun evaluate_matchesWebSampleMidyearAndChristmas() {
-        // Parity smoke vs LobbyPlaylist.js tip rules (same SAMPLE shape).
-        val mid = FlashbackLobbyPlaylist.evaluate(
-            sample,
-            FlashbackLobbyPlaylist.HostState(
-                enabled = true,
-                theater = false,
-                nowMs = ms(2026, 6, 15),
-            ),
-        )
-        assertEquals("publicDomain", mid.song)
-
-        val xmas = FlashbackLobbyPlaylist.evaluate(
-            sample,
-            FlashbackLobbyPlaylist.HostState(
-                enabled = true,
-                theater = false,
-                nowMs = ms(2026, 12, 1),
-            ),
-        )
-        assertEquals("christmas", xmas.song)
     }
 }

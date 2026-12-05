@@ -97,6 +97,7 @@ class RelayVideoPlayerView @JvmOverloads constructor(
     private val openExternalBtn: Button
     private val getVlcBtn: Button
     private val saveChrome: LinearLayout
+    private var saveChromeWanted: Boolean = false
 
     init {
         val mediaAudio = Media3AudioAttributes.Builder()
@@ -139,11 +140,6 @@ class RelayVideoPlayerView @JvmOverloads constructor(
             controllerShowTimeoutMs = 3500
             controllerHideOnTouch = true
             setShowSubtitleButton(true)
-            setControllerVisibilityListener(
-                PlayerView.ControllerVisibilityListener { visibility ->
-                    onControllerVisibilityChanged?.invoke(visibility == VISIBLE)
-                },
-            )
             // Show spinner while progressive HTTPS masters connect (not only after playWhenReady).
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             keepScreenOn = true
@@ -153,23 +149,38 @@ class RelayVideoPlayerView @JvmOverloads constructor(
         addView(playerView)
 
         saveChrome = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             layoutParams = LayoutParams(
-                LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM,
-            )
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            // Starts hidden; native theater toggles with the Media3 controller.
+                LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ).apply {
+                topMargin = dp(8)
+                marginEnd = dp(8)
+            }
+            // Starts hidden; hook playback shows it with the transport controls.
             visibility = GONE
         }
-        val saveBtn = Button(context).apply {
+        val saveBtn = TextView(context).apply {
             text = "Save offline"
+            setTextColor(Color.parseColor("#f5e6be"))
+            textSize = 13f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            includeFontPadding = false
             setOnClickListener { confirmSave() }
-            FlashbackFocus.decorate(this, FlashbackFocus.Style.PRIMARY, "Save offline")
+            FlashbackFocus.decorate(this, FlashbackFocus.Style.CHIP, "Save offline")
         }
         saveChrome.addView(saveBtn)
         addView(saveChrome)
+        playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { visibility ->
+                val shown = visibility == VISIBLE
+                if (saveChromeWanted) {
+                    saveChrome.visibility = if (shown) VISIBLE else GONE
+                }
+                onControllerVisibilityChanged?.invoke(shown)
+            },
+        )
         // Full-bleed error card — never use Toast for long HEVC copy (truncates).
         errorTitle = TextView(context).apply {
             setTextColor(Color.parseColor("#e8c872"))
@@ -317,9 +328,16 @@ class RelayVideoPlayerView @JvmOverloads constructor(
         bindProps(props) {}
     }
 
-    /** CleverScript / hook path: show the offline-save chrome above the controller. */
+    /** CleverScript / hook path: compact Save chip, hidden with the transport controls. */
     fun setSaveChromeVisible(visible: Boolean) {
+        saveChromeWanted = visible
         saveChrome.visibility = if (visible) VISIBLE else GONE
+    }
+
+    /** Theater chip calls this; the full-width overlay is not used on the native player. */
+    fun promptSaveOffline() {
+        if (released) return
+        confirmSave()
     }
 
     /** True when the bound media advertised at least one sidecar subtitle track. */
@@ -477,18 +495,21 @@ class RelayVideoPlayerView @JvmOverloads constructor(
                 itemBuilder.setMimeType(MimeTypes.VIDEO_MATROSKA)
             }
             val item = itemBuilder.build()
-            // Keep text tracks enabled up front; exact track pick runs in applySubtitleAutoSelect.
-            if (subs.isNotEmpty() && subPrefs.autoEnable) {
-                player.trackSelectionParameters = player.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setPreferredTextLanguage("en")
-                    .setSelectUndeterminedTextLanguage(true)
-                    .build()
-            } else if (!subPrefs.autoEnable) {
+            // Defer exact track pick to applySubtitleAutoSelect (one group only).
+            // Do not prefer-language-select here — that stacks muxed + sidecar English.
+            if (!subPrefs.autoEnable) {
                 player.trackSelectionParameters = player.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .setPreferredTextLanguage(null as String?)
+                    .setSelectUndeterminedTextLanguage(false)
+                    .build()
+            } else {
+                player.trackSelectionParameters = player.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setPreferredTextLanguage(null as String?)
+                    .setSelectUndeterminedTextLanguage(false)
                     .build()
             }
             // Progressive HTTP for multi‑GB masters — no SimpleCache (avoids thrash).
@@ -672,8 +693,9 @@ class RelayVideoPlayerView @JvmOverloads constructor(
     }
 
     /**
-     * Once per [boundSrc]: honor [FlashbackSubtitlePrefs] — enable first/default text track,
-     * or Enhanced / Citations when that preference is on.
+     * Once per [boundSrc]: honor [FlashbackSubtitlePrefs] — enable one English / embedded
+     * text track, or Enhanced when that preference is on. Never leave multiple text
+     * groups selected (muxed Matroska + VTT sidecars would double captions).
      */
     private fun applySubtitleAutoSelect(tracks: Tracks) {
         val src = boundSrc ?: return
@@ -684,11 +706,7 @@ class RelayVideoPlayerView @JvmOverloads constructor(
 
         val prefs = FlashbackSubtitlePrefs(context)
         if (!prefs.autoEnable) {
-            player.trackSelectionParameters = player.trackSelectionParameters
-                .buildUpon()
-                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .build()
+            disableAllTextTracks()
             Log.i(TAG, "subtitles auto-enable off — text tracks disabled")
             return
         }
@@ -710,24 +728,53 @@ class RelayVideoPlayerView @JvmOverloads constructor(
         val pick = FlashbackSubtitles.preferredIndex(
             cands.map { it.label },
             preferEnhanced = prefs.preferEnhanced,
-        ).coerceAtLeast(0)
-        val chosen = cands[pick.coerceAtMost(cands.lastIndex)]
-        val override = TrackSelectionOverride(
-            chosen.group.mediaTrackGroup,
-            listOf(chosen.index),
         )
-        player.trackSelectionParameters = player.trackSelectionParameters
+        if (pick < 0) {
+            // Enhanced-only catalog with preferEnhanced off — CC stays Off (muxed English
+            // still available via the picker if present as a non-enhanced cand).
+            disableAllTextTracks()
+            Log.i(TAG, "subtitles auto-select off — no default English track")
+            return
+        }
+        val chosen = cands[pick.coerceAtMost(cands.lastIndex)]
+        val builder = player.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .setOverrideForType(override)
-            .setPreferredTextLanguage("en")
-            .setSelectUndeterminedTextLanguage(true)
-            .build()
+            // Prefer explicit overrides only — avoid selecting a second English group.
+            .setPreferredTextLanguage(null as String?)
+            .setSelectUndeterminedTextLanguage(false)
+        for (g in textGroups) {
+            if (g === chosen.group || g.mediaTrackGroup == chosen.group.mediaTrackGroup) {
+                builder.addOverride(
+                    TrackSelectionOverride(g.mediaTrackGroup, listOf(chosen.index)),
+                )
+            } else {
+                // Empty indices = select nothing from this text group.
+                builder.addOverride(TrackSelectionOverride(g.mediaTrackGroup, emptyList()))
+            }
+        }
+        player.trackSelectionParameters = builder.build()
         Log.i(
             TAG,
-            "subtitles auto-select label=${chosen.label} enhancedPref=${prefs.preferEnhanced}",
+            "subtitles auto-select label=${chosen.label} enhancedPref=${prefs.preferEnhanced} groups=${textGroups.size}",
         )
+    }
+
+    private fun disableAllTextTracks() {
+        val textGroups = player.currentTracks.groups.filter {
+            it.type == C.TRACK_TYPE_TEXT && it.length > 0
+        }
+        val builder = player.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .setPreferredTextLanguage(null as String?)
+            .setSelectUndeterminedTextLanguage(false)
+        for (g in textGroups) {
+            builder.addOverride(TrackSelectionOverride(g.mediaTrackGroup, emptyList()))
+        }
+        player.trackSelectionParameters = builder.build()
     }
 
     private fun subtitleConfigs(
@@ -735,6 +782,7 @@ class RelayVideoPlayerView @JvmOverloads constructor(
         preferEnhanced: Boolean,
     ): List<MediaItem.SubtitleConfiguration> {
         val json = propString(props, "subtitlesJson") ?: return emptyList()
+        val mediaSrc = RelayMediaUrls.resolve(propString(props, "src")) ?: boundSrc
         return try {
             val arr = JSONArray(json)
             val labels = ArrayList<String>()
@@ -742,12 +790,14 @@ class RelayVideoPlayerView @JvmOverloads constructor(
             for (i in 0 until arr.length()) {
                 val t = arr.optJSONObject(i) ?: continue
                 val src = RelayMediaUrls.resolve(t.optString("src")) ?: continue
+                val label = t.optString("label").ifBlank { "English" }
+                // MKV masters mux English — skip default English VTT sidecars.
+                if (!FlashbackSubtitles.keepSidecarForSrc(mediaSrc, label, src)) continue
                 val mime = when {
                     src.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
                     src.endsWith(".srt", true) -> MimeTypes.APPLICATION_SUBRIP
                     else -> MimeTypes.TEXT_VTT
                 }
-                val label = t.optString("label").ifBlank { "English" }
                 labels.add(label)
                 val b = MediaItem.SubtitleConfiguration.Builder(Uri.parse(src))
                     .setMimeType(mime)
@@ -757,7 +807,8 @@ class RelayVideoPlayerView @JvmOverloads constructor(
             }
             val prefer = FlashbackSubtitles.preferredIndex(labels, preferEnhanced)
             builders.mapIndexed { i, b ->
-                if (i == prefer || (prefer < 0 && i == 0)) {
+                // Only mark DEFAULT when we intentionally auto-select that sidecar.
+                if (prefer >= 0 && i == prefer) {
                     b.setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 }
                 b.build()

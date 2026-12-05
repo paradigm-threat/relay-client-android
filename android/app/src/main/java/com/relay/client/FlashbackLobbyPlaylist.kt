@@ -3,10 +3,13 @@ package com.relay.client
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
 
 /**
- * flashback-logical-playlist/v1 evaluator (Kotlin mirror of LobbyPlaylist.js).
+ * flashback-logical-playlist/v1 track loader for the APK.
+ *
+ * The website still uses calendar season in LobbyPlaylist.js. The APK ignores
+ * those `when` season rules and plays the song named by [FlashbackLobbyPrefs]
+ * (Classical or Winter), or fades out when music is off or the theater is open.
  */
 object FlashbackLobbyPlaylist {
     const val FORMAT = "flashback-logical-playlist/v1"
@@ -17,146 +20,63 @@ object FlashbackLobbyPlaylist {
         val tracks: List<String> = emptyList(),
         val loop: Boolean = true,
         val shuffle: Boolean = false,
-        val volume: Float = 0.28f,
+        val volume: Float = 0.25f,
         val fadeInMs: Int = 1200,
         val fadeOutMs: Int = 800,
         val season: String = "default",
     )
 
     data class HostState(
-        val enabled: Boolean,
+        /** Menu id from [FlashbackLobbyPrefs], including default. */
+        val mode: String = FlashbackLobbyPrefs.MODE_DEFAULT,
         val theater: Boolean,
         val nowMs: Long = System.currentTimeMillis(),
-    )
-
-    fun calendarSeason(
-        nowMs: Long = System.currentTimeMillis(),
-        start: String = "11-15",
-        end: String = "01-02",
-    ): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = nowMs
-        val md = (cal.get(Calendar.MONTH) + 1) * 100 + cal.get(Calendar.DAY_OF_MONTH)
-        val sp = start.split("-")
-        val ep = end.split("-")
-        val s = sp[0].toInt() * 100 + sp[1].toInt()
-        val e = ep[0].toInt() * 100 + ep[1].toInt()
-        return if (s > e) {
-            if (md >= s || md <= e) "christmas" else "default"
-        } else {
-            if (md in s..e) "christmas" else "default"
-        }
+    ) {
+        val enabled: Boolean get() = FlashbackLobbyPrefs.isEnabled(mode)
     }
 
     fun evaluate(playlistJson: String, host: HostState): Decision {
         val pl = JSONObject(playlistJson)
-        val seasonCfg = pl.optJSONObject("state")
-            ?.optJSONObject("season")
-            ?.optJSONObject("christmas")
-        val start = seasonCfg?.optString("start", "11-15") ?: "11-15"
-        val end = seasonCfg?.optString("end", "01-02") ?: "01-02"
-        val season = if (calendarSeason(host.nowMs, start, end) == "christmas") {
-            "christmas"
-        } else {
-            "default"
-        }
-        val volume = pl.optDouble("volume", 0.28).toFloat()
+        val volume = pl.optDouble("volume", 0.25).toFloat()
         val fadeInMs = pl.optInt("fadeInMs", 1200)
         val fadeOutMs = pl.optInt("fadeOutMs", 800)
-        val whenArr = pl.optJSONArray("when") ?: return Decision(
-            action = "none",
-            volume = volume,
-            fadeInMs = fadeInMs,
-            fadeOutMs = fadeOutMs,
-            season = season,
-        )
-        for (i in 0 until whenArr.length()) {
-            val rule = whenArr.optJSONObject(i) ?: continue
-            if (!evalIf(rule.optString("if"), host.enabled, host.theater, season)) continue
-            when (rule.optString("do")) {
-                "fadeOut" -> {
-                    return Decision(
-                        action = "fadeOut",
-                        volume = volume,
-                        fadeInMs = fadeInMs,
-                        fadeOutMs = rule.optInt("ms", fadeOutMs),
-                        season = season,
-                    )
-                }
-                "play" -> {
-                    val songId = rule.optString(
-                        "song",
-                        pl.optString("defaultSong", "publicDomain"),
-                    )
-                    val song = pl.optJSONObject("songs")?.optJSONObject(songId)
-                    val tracks = mutableListOf<String>()
-                    val arr = song?.optJSONArray("tracks")
-                    if (arr != null) {
-                        for (t in 0 until arr.length()) {
-                            val u = arr.optString(t).trim()
-                            if (u.startsWith("http")) tracks.add(u)
-                        }
-                    }
-                    return Decision(
-                        action = "play",
-                        song = songId,
-                        tracks = tracks,
-                        loop = song?.optBoolean("loop", true) ?: true,
-                        shuffle = song?.optBoolean("shuffle", false) ?: false,
-                        volume = volume,
-                        fadeInMs = fadeInMs,
-                        fadeOutMs = fadeOutMs,
-                        season = season,
-                    )
-                }
+        if (!host.enabled || host.theater) {
+            return Decision(
+                action = "fadeOut",
+                volume = volume,
+                fadeInMs = fadeInMs,
+                fadeOutMs = fadeOutMs,
+            )
+        }
+        val songId = FlashbackLobbyPrefs.localSongId(host.mode, host.nowMs)
+            ?: return Decision(
+                action = "none",
+                volume = volume,
+                fadeInMs = fadeInMs,
+                fadeOutMs = fadeOutMs,
+            )
+        val songs = pl.optJSONObject("songs")
+        val song =
+            songs?.optJSONObject(songId)
+                ?: if (songId == "winter") songs?.optJSONObject("christmas") else null
+        val tracks = mutableListOf<String>()
+        val arr = song?.optJSONArray("tracks")
+        if (arr != null) {
+            for (t in 0 until arr.length()) {
+                val u = arr.optString(t).trim()
+                if (u.startsWith("http")) tracks.add(u)
             }
         }
         return Decision(
-            action = "none",
+            action = "play",
+            song = songId,
+            tracks = tracks,
+            loop = song?.optBoolean("loop", true) ?: true,
+            shuffle = song?.optBoolean("shuffle", false) ?: false,
             volume = volume,
             fadeInMs = fadeInMs,
             fadeOutMs = fadeOutMs,
-            season = season,
         )
-    }
-
-    private fun evalIf(
-        expr: String,
-        enabled: Boolean,
-        theater: Boolean,
-        season: String,
-    ): Boolean {
-        if (expr.isBlank()) return false
-        val orParts = expr.split(Regex("\\s*\\|\\|\\s*"))
-        for (orPart in orParts) {
-            var andOk = true
-            val andParts = orPart.split(Regex("\\s*&&\\s*"))
-            for (raw in andParts) {
-                var t = raw.trim()
-                if (t.isEmpty()) continue
-                var neg = false
-                if (t.startsWith("!")) {
-                    neg = true
-                    t = t.removePrefix("!").trim()
-                }
-                var ok = when {
-                    t == "enabled" -> enabled
-                    t == "theater" -> theater
-                    t.startsWith("season") && t.contains("==") -> {
-                        val want = t.substringAfter("==").trim()
-                        season == want
-                    }
-                    else -> false
-                }
-                if (neg) ok = !ok
-                if (!ok) {
-                    andOk = false
-                    break
-                }
-            }
-            if (andOk) return true
-        }
-        return false
     }
 
     fun shuffle(tracks: List<String>, seed: Long = System.currentTimeMillis()): List<String> {

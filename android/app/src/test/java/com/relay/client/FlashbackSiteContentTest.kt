@@ -35,8 +35,9 @@ class FlashbackSiteContentTest {
         assertTrue(theme.title.startsWith("Theme:"))
         assertTrue(theme.action is FlashbackSiteContent.NavAction.CycleTheaterTheme)
         val lobby = FlashbackSiteContent.drawerItems().first { it.id == "lobby-music" }
-        assertEquals("Music: on", lobby.title)
-        assertTrue(lobby.action is FlashbackSiteContent.NavAction.ToggleLobbyMusic)
+        assertEquals("Music", lobby.title)
+        assertTrue(lobby.action is FlashbackSiteContent.NavAction.LobbyMusic)
+        assertEquals(0.25f, FlashbackLobbyPrefs.DEFAULT_VOLUME)
         val board = FlashbackSiteContent.drawerItems().first { it.id == "board" }
         assertEquals("Bugs", board.title)
         assertTrue(board.action is FlashbackSiteContent.NavAction.Board)

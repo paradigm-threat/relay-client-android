@@ -19,7 +19,7 @@ object FlashbackSiteContent {
         object Chat : NavAction()
         object CheckUpdates : NavAction()
         object CycleTheaterTheme : NavAction()
-        object ToggleLobbyMusic : NavAction()
+        object LobbyMusic : NavAction()
     }
 
     data class NavItem(
@@ -46,13 +46,7 @@ object FlashbackSiteContent {
             NavItem("legal", "Legal", NavAction.Markdown("Ownership policy", "content/legal.md")),
             NavItem("terms", "Terms", NavAction.Markdown("Terms", "content/terms.md")),
             NavItem("theme", "Theme: $themeLabel", NavAction.CycleTheaterTheme),
-            NavItem(
-                "lobby-music",
-                FlashbackLobbyPrefs.label(
-                    if (context != null) FlashbackLobbyPrefs.isEnabled(context) else true,
-                ),
-                NavAction.ToggleLobbyMusic,
-            ),
+            NavItem("lobby-music", "Music", NavAction.LobbyMusic),
             NavItem("seeding", "Downloads", NavAction.SeedingManage),
             NavItem("android-lab", "Lab", NavAction.PlaybackLab),
             NavItem("updates", "Updates", NavAction.CheckUpdates),

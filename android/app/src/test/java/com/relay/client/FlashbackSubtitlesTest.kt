@@ -35,4 +35,56 @@ class FlashbackSubtitlesTest {
             ),
         )
     }
+
+    @Test
+    fun doesNotAutoPickEnhancedOnly() {
+        assertEquals(
+            -1,
+            FlashbackSubtitles.preferredIndex(
+                listOf("Enhanced / Citations"),
+                preferEnhanced = false,
+            ),
+        )
+        assertEquals(
+            0,
+            FlashbackSubtitles.preferredIndex(
+                listOf("Enhanced / Citations"),
+                preferEnhanced = true,
+            ),
+        )
+    }
+
+    @Test
+    fun mkvKeepsOnlyEnhancedSidecars() {
+        assertTrue(FlashbackSubtitles.looksLikeMatroska("https://cdn/x.mkv"))
+        assertFalse(FlashbackSubtitles.looksLikeMatroska("https://cdn/x.mp4"))
+        assertTrue(
+            FlashbackSubtitles.keepSidecarForSrc(
+                "master.mkv",
+                "Enhanced / Citations",
+                "subs/x.enhanced.vtt",
+            ),
+        )
+        assertFalse(
+            FlashbackSubtitles.keepSidecarForSrc(
+                "master.mkv",
+                "English (default)",
+                "subs/x.vtt",
+            ),
+        )
+        assertTrue(
+            FlashbackSubtitles.keepSidecarForSrc(
+                "ladder.mp4",
+                "English (default)",
+                "subs/x.vtt",
+            ),
+        )
+        assertEquals(
+            listOf("Enhanced / Citations"),
+            FlashbackSubtitles.filterSidecarLabelsForSrc(
+                "a.mkv",
+                listOf("English (default)", "Enhanced / Citations"),
+            ),
+        )
+    }
 }
