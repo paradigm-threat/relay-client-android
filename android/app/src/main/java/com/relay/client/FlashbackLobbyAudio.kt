@@ -27,7 +27,7 @@ class FlashbackLobbyAudio(
     }
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
-    private var playlistJson: String? = null
+    private var playlistCatalog: FlashbackLobbyPlaylist.Catalog? = null
     private var queue: List<String> = emptyList()
     private var queueIdx = 0
     private var activeSong = ""
@@ -102,14 +102,19 @@ class FlashbackLobbyAudio(
         // SomaFM does not wait on the OST playlist.
         main.post { apply() }
         Thread {
-            val json = FlashbackLobbyPlaylist.fetchPlaylist(origin)
-            if (json == null) {
-                Log.w(TAG, "playlist fetch failed origin=$origin")
+            val catalog = FlashbackLobbyPlaylist.fetchCatalog(origin)
+            if (catalog == null) {
+                Log.w(TAG, "playlist fetch failed url=${FlashbackLobbyPlaylist.LOBBY_M3U_URL}")
                 return@Thread
             }
-            Log.i(TAG, "playlist loaded bytes=${json.length}")
+            Log.i(
+                TAG,
+                "playlist loaded songs=${catalog.songs.size} " +
+                    "classical=${catalog.songs["publicDomain"]?.tracks?.size ?: 0} " +
+                    "winter=${catalog.songs["winter"]?.tracks?.size ?: 0}",
+            )
             main.post {
-                playlistJson = json
+                playlistCatalog = catalog
                 apply()
             }
         }.start()
@@ -146,11 +151,11 @@ class FlashbackLobbyAudio(
             radioMirrors = emptyList()
             releasePlayerOnly()
         }
-        val json = playlistJson ?: return
+        val catalog = playlistCatalog ?: return
         val effectiveMode =
             if (foreground) mode else FlashbackLobbyPrefs.MODE_OFF
         val dec = FlashbackLobbyPlaylist.evaluate(
-            json,
+            catalog,
             FlashbackLobbyPlaylist.HostState(
                 mode = effectiveMode,
                 theater = theater,

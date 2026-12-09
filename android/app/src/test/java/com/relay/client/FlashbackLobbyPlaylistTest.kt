@@ -250,4 +250,64 @@ class FlashbackLobbyPlaylistTest {
         assertEquals(tracks.sorted(), a.sorted())
         assertFalse(a === tracks)
     }
+
+    @Test
+    fun catalogFromLobbyM3u_followsNestedRandomAlbums() {
+        val lobby = """
+            #EXTM3U
+            #EXT-RANDOM
+            #EXTINF:-1 type="playlist",Public domain
+            https://clevos-music.b-cdn.net/playlists/public-domain.m3u
+            #EXTINF:-1 type="playlist",Christmas
+            https://clevos-music.b-cdn.net/playlists/christmas.m3u
+            #EXTINF:-1 type="playlist",SomaFM
+            https://clevos-music.b-cdn.net/playlists/somafm.m3u
+        """.trimIndent()
+        val children = mapOf(
+            "https://clevos-music.b-cdn.net/playlists/public-domain.m3u" to """
+                #EXTM3U
+                #EXT-RANDOM
+                #EXTINF:-1,Mozart
+                https://clevos-music.b-cdn.net/Music/a.mp3
+                #EXTINF:-1,Bach
+                https://clevos-music.b-cdn.net/Music/b.mp3
+            """.trimIndent(),
+            "https://clevos-music.b-cdn.net/playlists/christmas.m3u" to """
+                #EXTM3U
+                #EXT-RANDOM
+                #EXTINF:-1,Carol
+                https://clevos-music.b-cdn.net/Music/c.flac
+            """.trimIndent(),
+            "https://clevos-music.b-cdn.net/playlists/somafm.m3u" to """
+                #EXTM3U
+                #EXT-RANDOM
+                #EXTINF:-1,Groove Salad
+                https://ice2.somafm.com/groovesalad-128-mp3
+            """.trimIndent(),
+        )
+        val catalog = FlashbackLobbyPlaylist.catalogFromLobbyM3u(lobby) { children[it] }
+        assertEquals(2, catalog.songs.size)
+        assertEquals(
+            listOf(
+                "https://clevos-music.b-cdn.net/Music/a.mp3",
+                "https://clevos-music.b-cdn.net/Music/b.mp3",
+            ),
+            catalog.songs["publicDomain"]?.tracks,
+        )
+        assertTrue(catalog.songs["publicDomain"]!!.shuffle)
+        assertEquals(
+            listOf("https://clevos-music.b-cdn.net/Music/c.flac"),
+            catalog.songs["winter"]?.tracks,
+        )
+        val dec = FlashbackLobbyPlaylist.evaluate(
+            catalog,
+            FlashbackLobbyPlaylist.HostState(
+                mode = FlashbackLobbyPrefs.MODE_ALL_YEAR,
+                theater = false,
+            ),
+        )
+        assertEquals("play", dec.action)
+        assertEquals("publicDomain", dec.song)
+        assertTrue(dec.shuffle)
+    }
 }
